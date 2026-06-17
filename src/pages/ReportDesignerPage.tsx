@@ -29,6 +29,7 @@ export default function ReportDesignerPage() {
         .then((json) => {
           const report = json.data ?? json;
           const store = useDesignerStore.getState();
+          store.setEditingReportId(report.id);
           store.setDataSource(report.dataSourceId);
           store.setTable(report.tableName);
           store.setChartType(report.chartType);

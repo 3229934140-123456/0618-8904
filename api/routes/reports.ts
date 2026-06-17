@@ -27,9 +27,15 @@ router.get('/', async (req: Request, res: Response) => {
 
 router.get('/:id', async (req: Request, res: Response) => {
   try {
+    const userId = (req.query.userId as string) || 'u-admin'
     const report = await reportService.getReport(req.params.id)
     if (!report) {
       res.status(404).json({ success: false, error: 'Report not found' })
+      return
+    }
+    const ok = await permissionService.canView(req.params.id, userId)
+    if (!ok) {
+      res.status(403).json({ success: false, error: '无查看权限' })
       return
     }
     res.json({ success: true, data: report })
@@ -50,6 +56,12 @@ router.post('/', async (req: Request, res: Response) => {
 
 router.put('/:id', async (req: Request, res: Response) => {
   try {
+    const userId = (req.query.userId as string) || (req.body.userId as string) || 'u-admin'
+    const ok = await permissionService.canEdit(req.params.id, userId)
+    if (!ok) {
+      res.status(403).json({ success: false, error: '无编辑权限' })
+      return
+    }
     const report = await reportService.updateReport(req.params.id, req.body)
     if (!report) {
       res.status(404).json({ success: false, error: 'Report not found' })
@@ -63,6 +75,12 @@ router.put('/:id', async (req: Request, res: Response) => {
 
 router.delete('/:id', async (req: Request, res: Response) => {
   try {
+    const userId = (req.query.userId as string) || 'u-admin'
+    const ok = await permissionService.canEdit(req.params.id, userId)
+    if (!ok) {
+      res.status(403).json({ success: false, error: '无编辑权限' })
+      return
+    }
     const deleted = await reportService.deleteReport(req.params.id)
     if (!deleted) {
       res.status(404).json({ success: false, error: 'Report not found' })
@@ -90,6 +108,12 @@ router.post('/:id/favorite', async (req: Request, res: Response) => {
 
 router.post('/:id/execute', async (req: Request, res: Response) => {
   try {
+    const userId = (req.body.userId as string) || 'u-admin'
+    const ok = await permissionService.canView(req.params.id, userId)
+    if (!ok) {
+      res.status(403).json({ success: false, error: '无查看权限' })
+      return
+    }
     const drillDownFilters = req.body.drillDownFilters as DrillDownFilter[] | undefined
     const result = await reportService.executeReport(req.params.id, drillDownFilters)
     res.json({ success: true, data: result })
@@ -100,6 +124,12 @@ router.post('/:id/execute', async (req: Request, res: Response) => {
 
 router.post('/:id/drilldown', async (req: Request, res: Response) => {
   try {
+    const userId = (req.body.userId as string) || 'u-admin'
+    const ok = await permissionService.canView(req.params.id, userId)
+    if (!ok) {
+      res.status(403).json({ success: false, error: '无查看权限' })
+      return
+    }
     const drillDownFilters = req.body.drillDownFilters as DrillDownFilter[]
     if (!drillDownFilters || !Array.isArray(drillDownFilters)) {
       res.status(400).json({ success: false, error: 'drillDownFilters is required' })
@@ -114,6 +144,12 @@ router.post('/:id/drilldown', async (req: Request, res: Response) => {
 
 router.post('/:id/share', async (req: Request, res: Response) => {
   try {
+    const userId = (req.query.userId as string) || (req.body.userId as string) || 'u-admin'
+    const ok = await permissionService.canEdit(req.params.id, userId)
+    if (!ok) {
+      res.status(403).json({ success: false, error: '无编辑权限' })
+      return
+    }
     const { userIds, permission } = req.body as { userIds: string[]; permission: PermissionLevel }
     if (!userIds || !Array.isArray(userIds) || !permission) {
       res.status(400).json({ success: false, error: 'userIds and permission are required' })
@@ -128,6 +164,12 @@ router.post('/:id/share', async (req: Request, res: Response) => {
 
 router.get('/:id/permissions', async (req: Request, res: Response) => {
   try {
+    const userId = (req.query.userId as string) || 'u-admin'
+    const ok = await permissionService.canView(req.params.id, userId)
+    if (!ok) {
+      res.status(403).json({ success: false, error: '无查看权限' })
+      return
+    }
     const permissions = await permissionService.getReportPermissions(req.params.id)
     res.json({ success: true, data: permissions })
   } catch (err: unknown) {
@@ -135,8 +177,29 @@ router.get('/:id/permissions', async (req: Request, res: Response) => {
   }
 })
 
+router.get('/:id/permission', async (req: Request, res: Response) => {
+  try {
+    const userId = (req.query.userId as string) || 'u-admin'
+    const canEdit = await permissionService.canEdit(req.params.id, userId)
+    const canView = canEdit || await permissionService.canView(req.params.id, userId)
+    if (!canView) {
+      res.status(403).json({ success: false, error: '无查看权限' })
+      return
+    }
+    res.json({ success: true, data: { canView, canEdit } })
+  } catch (err: unknown) {
+    res.status(500).json({ success: false, error: (err as Error).message })
+  }
+})
+
 router.put('/:id/permissions/:permId', async (req: Request, res: Response) => {
   try {
+    const userId = (req.body.userId as string) || (req.query.userId as string) || 'u-admin'
+    const ok = await permissionService.canEdit(req.params.id, userId)
+    if (!ok) {
+      res.status(403).json({ success: false, error: '无编辑权限' })
+      return
+    }
     const { permission } = req.body as { permission: PermissionLevel }
     if (!permission) {
       res.status(400).json({ success: false, error: 'permission is required' })
@@ -155,6 +218,12 @@ router.put('/:id/permissions/:permId', async (req: Request, res: Response) => {
 
 router.delete('/:id/permissions/:permId', async (req: Request, res: Response) => {
   try {
+    const userId = (req.query.userId as string) || 'u-admin'
+    const ok = await permissionService.canEdit(req.params.id, userId)
+    if (!ok) {
+      res.status(403).json({ success: false, error: '无编辑权限' })
+      return
+    }
     const removed = await permissionService.removePermission(req.params.permId)
     if (!removed) {
       res.status(404).json({ success: false, error: 'Permission not found' })

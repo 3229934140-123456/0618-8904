@@ -10,6 +10,7 @@ import type {
 } from '../../shared/types';
 
 interface DesignerState {
+  editingReportId: string | null;
   selectedDataSourceId: string;
   selectedTableName: string;
   dimensions: DimensionField[];
@@ -24,6 +25,7 @@ interface DesignerState {
 }
 
 interface DesignerActions {
+  setEditingReportId: (id: string | null) => void;
   setDataSource: (id: string) => void;
   setTable: (name: string) => void;
   addDimension: (dim: DimensionField) => void;
@@ -49,6 +51,7 @@ interface DesignerActions {
 }
 
 const initialState: DesignerState = {
+  editingReportId: null,
   selectedDataSourceId: '',
   selectedTableName: '',
   dimensions: [],
@@ -65,6 +68,8 @@ const initialState: DesignerState = {
 export const useDesignerStore = create<DesignerState & DesignerActions>(
   (set, get) => ({
     ...initialState,
+
+    setEditingReportId: (id) => set({ editingReportId: id }),
 
     setDataSource: (id) =>
       set({ selectedDataSourceId: id, selectedTableName: '', dimensions: [], measures: [], filters: [], sorts: [], drillDownLevels: [] }),
@@ -147,34 +152,46 @@ export const useDesignerStore = create<DesignerState & DesignerActions>(
     },
 
     saveReport: async (title, description) => {
-      const { selectedDataSourceId, selectedTableName, dimensions, measures, filters, sorts, chartType, drillDownLevels, limit } = get();
+      const { editingReportId, selectedDataSourceId, selectedTableName, dimensions, measures, filters, sorts, chartType, drillDownLevels, limit } = get();
       if (!selectedDataSourceId || !selectedTableName) return null;
       set({ loading: true });
       try {
-        const res = await fetch('/api/reports', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            title,
-            description,
-            dataSourceId: selectedDataSourceId,
-            tableName: selectedTableName,
-            config: {
-              dimensions,
-              measures,
-              filters,
-              sorts,
-              drillDown: { levels: drillDownLevels },
-              limit,
-            },
-            chartType,
-          }),
+        const body = JSON.stringify({
+          title,
+          description,
+          dataSourceId: selectedDataSourceId,
+          tableName: selectedTableName,
+          config: {
+            dimensions,
+            measures,
+            filters,
+            sorts,
+            drillDown: { levels: drillDownLevels },
+            limit,
+          },
+          chartType,
         });
+        let res;
+        let reportId = editingReportId;
+        if (editingReportId) {
+          res = await fetch(`/api/reports/${editingReportId}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body,
+          });
+        } else {
+          res = await fetch('/api/reports', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body,
+          });
+        }
         if (!res.ok) throw new Error('Failed to save report');
         const json = await res.json();
         const report = json.data ?? json;
+        reportId = report.id || editingReportId;
         set({ loading: false });
-        return report.id;
+        return reportId;
       } catch {
         set({ loading: false });
         return null;

@@ -50,10 +50,19 @@ export default function ReportViewPage() {
 
   const buildRequest = useCallback((): QueryRequest | null => {
     if (!currentReport) return null;
+    const levels = currentReport.config.drillDown?.levels ?? [];
+    const currentDepth = drillFilters.length;
+    let dimensions = currentReport.config.dimensions;
+    if (levels.length > 0 && currentDepth < levels.length) {
+      const level = levels[currentDepth];
+      dimensions = [{ column: level.column, alias: level.column }];
+    } else if (levels.length > 0 && currentDepth >= levels.length) {
+      dimensions = currentReport.config.dimensions;
+    }
     return {
       dataSourceId: currentReport.dataSourceId,
       tableName: currentReport.tableName,
-      dimensions: currentReport.config.dimensions,
+      dimensions,
       measures: currentReport.config.measures,
       filters: currentReport.config.filters,
       sorts: currentReport.config.sorts,
@@ -74,12 +83,18 @@ export default function ReportViewPage() {
       await fetchReports();
       const report = useReportStore.getState().reports.find((r) => r.id === id);
       if (report) {
-        useReportStore.setState({ currentReport: report });
+        useReportStore.setState({ currentReport: report, drillPath: [], drillFilters: [] });
         setActiveChartType(report.chartType);
+        const levels = report.config.drillDown?.levels ?? [];
+        const initialDepth = 0;
+        let dimensions = report.config.dimensions;
+        if (levels.length > 0) {
+          dimensions = [{ column: levels[0].column, alias: levels[0].column }];
+        }
         const request: QueryRequest = {
           dataSourceId: report.dataSourceId,
           tableName: report.tableName,
-          dimensions: report.config.dimensions,
+          dimensions,
           measures: report.config.measures,
           filters: report.config.filters,
           sorts: report.config.sorts,

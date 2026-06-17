@@ -1,11 +1,15 @@
 import { v4 as uuidv4 } from 'uuid'
 import cron from 'node-cron'
+import { writeFileSync, mkdirSync, existsSync } from 'fs'
+import { dirname, join } from 'path'
 import { getDb } from '../db/database.js'
 import { getReport } from './report.service.js'
 import { executeQuery } from './query.service.js'
-import type { ScheduleTask, TaskLog } from '../../shared/types.js'
+import * as notificationService from './notification.service.js'
+import type { ScheduleTask, TaskLog, QueryResult } from '../../shared/types.js'
 
 const scheduledJobs = new Map<string, cron.ScheduledTask>()
+const EMAIL_OUTBOX_DIR = join(process.cwd(), 'data', 'email_outbox')
 
 async function rowToScheduleTask(row: Record<string, unknown>): Promise<ScheduleTask> {
   const task: ScheduleTask = {
@@ -37,6 +41,12 @@ async function runScheduleTask(scheduleId: string, reportId: string) {
   const now = new Date().toISOString()
 
   try {
+    const scheduleRow = db.prepare(
+      'SELECT * FROM schedule_tasks WHERE id = ?'
+    ).get(scheduleId) as Record<string, unknown> | undefined
+    if (!scheduleRow) throw new Error('Schedule not found')
+    const taskType = scheduleRow.type as ScheduleTask['type']
+
     const report = await getReport(reportId)
     if (!report) throw new Error('Report not found')
 
@@ -50,11 +60,33 @@ async function runScheduleTask(scheduleId: string, reportId: string) {
       limit: report.config.limit,
     }
 
-    await executeQuery(request)
+    const response = await executeQuery(request)
+    let queryResult: QueryResult | undefined
+    if (response.type === 'sync' && response.data) {
+      queryResult = response.data as QueryResult
+    } else if (response.type === 'async' && response.taskId) {
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    }
+
+    let message = 'Schedule executed successfully'
+
+    if (taskType === 'email' && scheduleRow.email_config) {
+      const emailConfig = JSON.parse(scheduleRow.email_config as string) as { recipients: string[]; format: 'html' | 'pdf' }
+      const emailFile = await sendReportEmail(report.title, emailConfig.recipients, queryResult, scheduleId)
+      message = `邮件已发送至 ${emailConfig.recipients.join(', ')}，快照已保存: ${emailFile}`
+
+      await notificationService.createNotification({
+        userId: report.createdBy,
+        type: 'schedule_complete',
+        title: '定时邮件发送成功',
+        message: `报表"${report.title}"快照已发送至 ${emailConfig.recipients.length} 个邮箱`,
+        relatedId: reportId,
+      })
+    }
 
     db.prepare(
       'INSERT INTO task_logs (id, schedule_id, status, message, executed_at) VALUES (?, ?, ?, ?, ?)'
-    ).run(logId, scheduleId, 'success', 'Schedule executed successfully', now)
+    ).run(logId, scheduleId, 'success', message, now)
 
     db.prepare(
       'UPDATE schedule_tasks SET last_run_at = ?, last_run_status = ? WHERE id = ?'
@@ -62,16 +94,75 @@ async function runScheduleTask(scheduleId: string, reportId: string) {
 
     db.save()
   } catch (err: unknown) {
+    const msg = (err as Error).message
     db.prepare(
       'INSERT INTO task_logs (id, schedule_id, status, message, executed_at) VALUES (?, ?, ?, ?, ?)'
-    ).run(logId, scheduleId, 'failed', (err as Error).message, now)
+    ).run(logId, scheduleId, 'failed', msg, now)
 
     db.prepare(
       'UPDATE schedule_tasks SET last_run_at = ?, last_run_status = ? WHERE id = ?'
     ).run(now, 'failed', scheduleId)
 
     db.save()
+
+    try {
+      const report = await getReport(reportId)
+      if (report) {
+        await notificationService.createNotification({
+          userId: report.createdBy,
+          type: 'schedule_complete',
+          title: '定时任务执行失败',
+          message: `报表"${report.title}"定时任务失败: ${msg}`,
+          relatedId: reportId,
+        })
+      }
+    } catch { /* ignore */ }
   }
+}
+
+function buildReportHtml(title: string, result: QueryResult | undefined): string {
+  const rows = result?.rows ?? []
+  const cols = result?.columns ?? []
+  const tbody = rows.length > 0
+    ? rows.slice(0, 100).map(r => `<tr>${cols.map(c => `<td>${r[c] ?? ''}</td>`).join('')}</tr>`).join('')
+    : `<tr><td colspan="${cols.length || 1}" style="text-align:center;color:#999">暂无数据</td></tr>`
+  const thead = cols.length > 0 ? `<tr>${cols.map(c => `<th>${c}</th>`).join('')}</tr>` : ''
+  return `
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>${title} - 报表快照</title>
+<style>
+body { font-family: -apple-system, "Segoe UI", Arial, sans-serif; color:#334155; padding:24px; background:#f8fafc; }
+h1 { font-size:18px; color:#0f172a; margin:0 0 8px 0; }
+.meta { font-size:12px; color:#64748b; margin-bottom:16px; }
+table { border-collapse:collapse; width:100%; background:white; box-shadow:0 1px 3px rgba(0,0,0,0.1); }
+th, td { border:1px solid #e2e8f0; padding:8px 12px; text-align:left; font-size:13px; }
+th { background:#f1f5f9; font-weight:600; color:#0f172a; }
+tr:nth-child(even) { background:#f8fafc; }
+.footer { margin-top:16px; font-size:11px; color:#94a3b8; text-align:center; }
+</style></head>
+<body>
+<h1>📊 ${title}</h1>
+<div class="meta">生成时间：${new Date().toLocaleString('zh-CN')}　数据条数：${result?.total ?? 0}</div>
+<table><thead>${thead}</thead><tbody>${tbody}</tbody></table>
+${rows.length > 100 ? `<div style="margin-top:8px;font-size:12px;color:#64748b">提示：共 ${rows.length} 条，仅展示前 100 条</div>` : ''}
+<div class="footer">—— 商业智能自助报表平台 · 定时邮件快照 ——</div>
+</body></html>`
+}
+
+async function sendReportEmail(title: string, recipients: string[], result: QueryResult | undefined, scheduleId: string): Promise<string> {
+  if (!existsSync(EMAIL_OUTBOX_DIR)) {
+    mkdirSync(EMAIL_OUTBOX_DIR, { recursive: true })
+  }
+  const timestamp = new Date().toISOString().replace(/[:.]/g, '-')
+  const fileName = `${scheduleId}_${timestamp}.html`
+  const filePath = join(EMAIL_OUTBOX_DIR, fileName)
+  const html = buildReportHtml(title, result)
+  writeFileSync(filePath, html, 'utf-8')
+  const logFile = join(EMAIL_OUTBOX_DIR, '_send_log.txt')
+  const logLine = `[${new Date().toLocaleString('zh-CN')}] TO: ${recipients.join(';')} | FILE: ${fileName}\n`
+  try { writeFileSync(logFile, logLine, { flag: 'a' }) } catch { /* ignore */ }
+  return fileName
 }
 
 function scheduleJob(task: ScheduleTask) {

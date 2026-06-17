@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { Outlet, useLocation, Link } from 'react-router-dom';
+import { Outlet, useLocation, Link, useNavigate } from 'react-router-dom';
 import { Search, Bell, ChevronRight, User, LogOut } from 'lucide-react';
 import Sidebar from './Sidebar';
 import { useNotificationStore } from '@/stores/notification.store';
@@ -38,15 +38,33 @@ export default function AppLayout() {
   const [showNotifications, setShowNotifications] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
   const location = useLocation();
+  const navigate = useNavigate();
   const notifications = useNotificationStore((s) => s.notifications);
   const unreadCount = useNotificationStore((s) => s.unreadCount);
   const markRead = useNotificationStore((s) => s.markRead);
   const markAllRead = useNotificationStore((s) => s.markAllRead);
+  const fetchNotifications = useNotificationStore((s) => s.fetchNotifications);
   const notifRef = useRef<HTMLDivElement>(null);
   const userMenuRef = useRef<HTMLDivElement>(null);
 
   const breadcrumbs = getBreadcrumbs(location.pathname);
   const pageTitle = getPageTitle(location.pathname);
+
+  useEffect(() => {
+    fetchNotifications();
+    const timer = setInterval(() => fetchNotifications(), 15000);
+    return () => clearInterval(timer);
+  }, [fetchNotifications]);
+
+  const handleNotificationClick = async (n: { id: string; relatedId?: string; type: string; read: boolean }) => {
+    if (!n.read) {
+      await markRead(n.id);
+    }
+    setShowNotifications(false);
+    if (n.relatedId && (n.type === 'query_complete' || n.type === 'schedule_complete' || n.type === 'share')) {
+      navigate(`/reports/view/${n.relatedId}`);
+    }
+  };
 
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
@@ -133,7 +151,7 @@ export default function AppLayout() {
                       notifications.slice(0, 10).map((n) => (
                         <button
                           key={n.id}
-                          onClick={() => markRead(n.id)}
+                          onClick={() => handleNotificationClick(n)}
                           className={`w-full text-left px-4 py-3 border-b border-white/5 hover:bg-white/5 transition-colors ${
                             !n.read ? 'bg-cyan-500/5' : ''
                           }`}

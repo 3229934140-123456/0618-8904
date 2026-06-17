@@ -1,15 +1,19 @@
 import { SqliteDatabase } from '../db/database.js'
 import { getDataSource } from './datasource.service.js'
-import type { TableMeta, ColumnMeta } from '../../shared/types.js'
+import type { DataSource, TableMeta, ColumnMeta } from '../../shared/types.js'
 
-async function openDataSourceDb(dsId: string): Promise<SqliteDatabase> {
+export function getDataSourceFilePath(ds: DataSource): string {
+  if (ds.type === 'sqlite') {
+    return ds.config.filePath || ds.config.database
+  }
+  return `./data/ds_${ds.id}.db`
+}
+
+export async function openDataSourceDb(dsId: string): Promise<SqliteDatabase> {
   const ds = await getDataSource(dsId)
   if (!ds) throw new Error('Data source not found')
-  if (ds.type !== 'sqlite') throw new Error('Only SQLite data sources are supported currently')
-
-  const filePath = ds.config.filePath || ds.config.database
-  if (!filePath) throw new Error('No file path configured for SQLite data source')
-
+  const filePath = getDataSourceFilePath(ds)
+  if (!filePath) throw new Error('No file path configured for data source')
   return SqliteDatabase.openFile(filePath)
 }
 

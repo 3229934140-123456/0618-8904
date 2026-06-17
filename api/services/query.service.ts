@@ -1,6 +1,8 @@
 import { v4 as uuidv4 } from 'uuid'
 import { SqliteDatabase, getDb } from '../db/database.js'
 import { getDataSource } from './datasource.service.js'
+import { getDataSourceFilePath } from './metadata.service.js'
+import * as notificationService from './notification.service.js'
 import type {
   QueryRequest,
   QueryResponse,
@@ -12,11 +14,8 @@ import type {
 async function openDataSourceDb(dsId: string): Promise<SqliteDatabase> {
   const ds = await getDataSource(dsId)
   if (!ds) throw new Error('Data source not found')
-  if (ds.type !== 'sqlite') throw new Error('Only SQLite data sources are supported currently')
-
-  const filePath = ds.config.filePath || ds.config.database
-  if (!filePath) throw new Error('No file path configured for SQLite data source')
-
+  const filePath = getDataSourceFilePath(ds)
+  if (!filePath) throw new Error('No file path configured for data source')
   return SqliteDatabase.openFile(filePath)
 }
 
@@ -151,7 +150,7 @@ function executeSql(dsDb: SqliteDatabase, sql: string, params: unknown[]): Query
   }
 }
 
-export async function executeQuery(request: QueryRequest): Promise<QueryResponse> {
+export async function executeQuery(request: QueryRequest & { userId?: string; reportId?: string }): Promise<QueryResponse> {
   const dsDb = await openDataSourceDb(request.dataSourceId)
   try {
     const countRow = dsDb.prepare(`SELECT COUNT(*) as cnt FROM "${request.tableName}"`).get() as { cnt: number }
@@ -169,14 +168,16 @@ export async function executeQuery(request: QueryRequest): Promise<QueryResponse
   }
 }
 
-async function executeAsyncQuery(request: QueryRequest): Promise<QueryResponse> {
+async function executeAsyncQuery(request: QueryRequest & { userId?: string; reportId?: string }): Promise<QueryResponse> {
   const db = await getDb()
   const taskId = uuidv4()
   const now = new Date().toISOString()
+  const reportId = request.reportId || ''
+  const userId = request.userId || 'u-admin'
 
   db.prepare(
     'INSERT INTO async_tasks (id, report_id, status, created_at) VALUES (?, ?, ?, ?)'
-  ).run(taskId, '', 'pending', now)
+  ).run(taskId, reportId, 'pending', now)
 
   db.save()
 
@@ -194,14 +195,31 @@ async function executeAsyncQuery(request: QueryRequest): Promise<QueryResponse> 
           'UPDATE async_tasks SET status = ?, result = ?, completed_at = ? WHERE id = ?'
         ).run('completed', JSON.stringify(result), new Date().toISOString(), taskId)
         db.save()
+
+        await notificationService.createNotification({
+          userId,
+          type: 'query_complete',
+          title: '查询完成',
+          message: `大数据量报表查询已完成，共 ${result.total} 条结果`,
+          relatedId: reportId || taskId,
+        })
       } finally {
         dsDb.close()
       }
     } catch (err: unknown) {
+      const errorMsg = (err as Error).message
       db.prepare(
         'UPDATE async_tasks SET status = ?, error = ?, completed_at = ? WHERE id = ?'
-      ).run('failed', (err as Error).message, new Date().toISOString(), taskId)
+      ).run('failed', errorMsg, new Date().toISOString(), taskId)
       db.save()
+
+      await notificationService.createNotification({
+        userId,
+        type: 'query_complete',
+        title: '查询失败',
+        message: `大数据量报表查询失败：${errorMsg}`,
+        relatedId: reportId || taskId,
+      })
     }
   }, 0)
 
