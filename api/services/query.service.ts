@@ -176,8 +176,8 @@ async function executeAsyncQuery(request: QueryRequest & { userId?: string; repo
   const userId = request.userId || 'u-admin'
 
   db.prepare(
-    'INSERT INTO async_tasks (id, report_id, status, created_at) VALUES (?, ?, ?, ?)'
-  ).run(taskId, reportId, 'pending', now)
+    'INSERT INTO async_tasks (id, report_id, user_id, status, created_at) VALUES (?, ?, ?, ?, ?)'
+  ).run(taskId, reportId, userId, 'pending', now)
 
   db.save()
 
@@ -191,9 +191,11 @@ async function executeAsyncQuery(request: QueryRequest & { userId?: string; repo
         const { sql, params } = buildSql(request)
         const result = executeSql(dsDb, sql, params)
 
+        const summary = `${result.total} 条数据，${result.columns.length} 个字段，耗时 ${result.elapsed.toFixed(2)}ms`
+
         db.prepare(
-          'UPDATE async_tasks SET status = ?, result = ?, completed_at = ? WHERE id = ?'
-        ).run('completed', JSON.stringify(result), new Date().toISOString(), taskId)
+          'UPDATE async_tasks SET status = ?, result = ?, summary = ?, completed_at = ? WHERE id = ?'
+        ).run('completed', JSON.stringify(result), summary, new Date().toISOString(), taskId)
         db.save()
 
         await notificationService.createNotification({
@@ -201,7 +203,7 @@ async function executeAsyncQuery(request: QueryRequest & { userId?: string; repo
           type: 'query_complete',
           title: '查询完成',
           message: `大数据量报表查询已完成，共 ${result.total} 条结果`,
-          relatedId: reportId,
+          relatedId: `${reportId}?taskId=${taskId}`,
         })
       } finally {
         dsDb.close()
@@ -218,7 +220,7 @@ async function executeAsyncQuery(request: QueryRequest & { userId?: string; repo
         type: 'query_complete',
         title: '查询失败',
         message: `大数据量报表查询失败：${errorMsg}`,
-        relatedId: reportId,
+        relatedId: `${reportId}?taskId=${taskId}`,
       })
     }
   }, 0)
@@ -234,7 +236,9 @@ export async function getAsyncTask(taskId: string): Promise<AsyncTask | null> {
   const task: AsyncTask = {
     id: row.id as string,
     reportId: row.report_id as string,
+    userId: (row.user_id as string) || '',
     status: row.status as AsyncTask['status'],
+    summary: (row.summary as string) || undefined,
     createdAt: row.created_at as string,
     completedAt: (row.completed_at as string) || undefined,
   }
@@ -257,7 +261,31 @@ export async function listAsyncTasks(): Promise<AsyncTask[]> {
     const task: AsyncTask = {
       id: row.id as string,
       reportId: row.report_id as string,
+      userId: (row.user_id as string) || '',
       status: row.status as AsyncTask['status'],
+      summary: (row.summary as string) || undefined,
+      createdAt: row.created_at as string,
+      completedAt: (row.completed_at as string) || undefined,
+    }
+    if (row.result) task.result = JSON.parse(row.result as string)
+    if (row.error) task.error = row.error as string
+    return task
+  })
+}
+
+export async function listAsyncTasksByReport(reportId: string, userId: string, limit = 20): Promise<AsyncTask[]> {
+  const db = await getDb()
+  const rows = db.prepare(
+    'SELECT * FROM async_tasks WHERE report_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT ?'
+  ).all(reportId, userId, limit) as Record<string, unknown>[]
+
+  return rows.map(row => {
+    const task: AsyncTask = {
+      id: row.id as string,
+      reportId: row.report_id as string,
+      userId: (row.user_id as string) || '',
+      status: row.status as AsyncTask['status'],
+      summary: (row.summary as string) || undefined,
       createdAt: row.created_at as string,
       completedAt: (row.completed_at as string) || undefined,
     }

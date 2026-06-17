@@ -101,4 +101,13 @@ router.get('/:id/tables/:tableName/preview', async (req: Request, res: Response)
   }
 })
 
+router.post('/:id/rescan', async (req: Request, res: Response) => {
+  try {
+    const result = await metaService.rescanTables(req.params.id)
+    res.json({ success: true, data: result })
+  } catch (err: unknown) {
+    res.status(500).json({ success: false, error: (err as Error).message })
+  }
+})
+
 export default router

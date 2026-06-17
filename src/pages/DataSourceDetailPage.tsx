@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import {
   ArrowLeft, Database, Search, Key, Table2, Loader2, ChevronRight, Columns3, Eye,
+  RefreshCw,
 } from 'lucide-react';
 import { useDataSourceStore } from '@/stores/datasource.store';
 import type { TableMeta, ColumnMeta } from '../../shared/types';
@@ -116,6 +117,43 @@ export default function DataSourceDetailPage() {
   const [selectedTable, setSelectedTable] = useState<TableMeta | null>(null);
   const [activeTab, setActiveTab] = useState<'columns' | 'preview'>('columns');
   const [search, setSearch] = useState('');
+  const [rescanning, setRescanning] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!id) return;
+    const ds = dataSources.find((d) => d.id === id);
+    if (ds) selectDataSource(ds);
+    fetchTables(id);
+  }, [id, dataSources, fetchTables, selectDataSource]);
+
+  const handleRescan = async () => {
+    if (!id || rescanning) return;
+    setRescanning(true);
+    try {
+      const res = await fetch(`/api/datasources/${id}/rescan`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json.success && json.data) {
+          useDataSourceStore.setState({ tables: json.data.tables });
+          setToast(json.data.message);
+          setTimeout(() => setToast(null), 3000);
+        }
+      } else {
+        const err = await res.json();
+        setToast(`扫描失败: ${err.error}`);
+        setTimeout(() => setToast(null), 3000);
+      }
+    } catch {
+      setToast('扫描失败，请稍后重试');
+      setTimeout(() => setToast(null), 3000);
+    } finally {
+      setRescanning(false);
+    }
+  };
 
   useEffect(() => {
     if (!id) return;
@@ -148,15 +186,29 @@ export default function DataSourceDetailPage() {
       </div>
 
       <div className="glass-card p-5">
-        <div className="flex items-center gap-3">
-          <button onClick={() => window.history.back()} className="p-1.5 rounded-md hover:bg-white/10 text-slate-400 hover:text-white transition-colors">
-            <ArrowLeft className="w-5 h-5" />
-          </button>
-          <Database className="w-5 h-5 text-cyan-400" />
-          <div>
-            <h2 className="text-xl font-semibold font-[var(--font-heading)] text-white">{ds?.name ?? '数据源详情'}</h2>
-            <p className="text-sm text-slate-400 mt-0.5">{ds?.type?.toUpperCase()} · {ds?.config?.database ?? 'N/A'}</p>
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <button onClick={() => window.history.back()} className="p-1.5 rounded-md hover:bg-white/10 text-slate-400 hover:text-white transition-colors">
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+            <Database className="w-5 h-5 text-cyan-400" />
+            <div>
+              <h2 className="text-xl font-semibold font-[var(--font-heading)] text-white">{ds?.name ?? '数据源详情'}</h2>
+              <p className="text-sm text-slate-400 mt-0.5">{ds?.type?.toUpperCase()} · {ds?.config?.database ?? 'N/A'}</p>
+            </div>
           </div>
+          <button
+            onClick={handleRescan}
+            disabled={rescanning}
+            className="btn-secondary flex items-center gap-2"
+          >
+            {rescanning ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <RefreshCw className="w-4 h-4" />
+            )}
+            {rescanning ? '扫描中...' : '重新扫描表结构'}
+          </button>
         </div>
       </div>
 
@@ -253,6 +305,12 @@ export default function DataSourceDetailPage() {
           )}
         </div>
       </div>
+
+      {toast && (
+        <div className="fixed bottom-6 right-6 bg-cyan-500/20 border border-cyan-500/30 text-cyan-400 px-4 py-2.5 rounded-lg text-sm shadow-xl animate-pulse z-50">
+          {toast}
+        </div>
+      )}
     </div>
   );
 }

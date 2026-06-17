@@ -10,6 +10,14 @@ export type AsyncTaskStatus = "pending" | "running" | "completed" | "failed";
 export type ScheduleType = "refresh" | "email";
 export type NotificationType = "query_complete" | "schedule_complete" | "share" | "system";
 
+export interface PermissionDetails {
+  canView: boolean;
+  canExecute: boolean;
+  canEdit: boolean;
+  canShare: boolean;
+  canSchedule: boolean;
+}
+
 export interface DataSource {
   id: string;
   name: string;
@@ -132,9 +140,11 @@ export interface QueryResult {
 export interface AsyncTask {
   id: string;
   reportId: string;
+  userId: string;
   status: AsyncTaskStatus;
   result?: QueryResult;
   error?: string;
+  summary?: string;
   createdAt: string;
   completedAt?: string;
 }

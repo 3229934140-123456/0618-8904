@@ -1,6 +1,6 @@
 import { v4 as uuidv4 } from 'uuid'
 import { getDb } from '../db/database.js'
-import type { ReportPermission, PermissionLevel } from '../../shared/types.js'
+import type { ReportPermission, PermissionLevel, PermissionDetails } from '../../shared/types.js'
 
 function rowToPermission(row: Record<string, unknown>): ReportPermission {
   return {
@@ -98,4 +98,31 @@ export async function canEdit(reportId: string, userId: string): Promise<boolean
     "SELECT 1 FROM report_permissions WHERE report_id = ? AND user_id = ? AND permission = 'edit' LIMIT 1"
   ).get(reportId, userId)
   return !!row
+}
+
+export async function canExecute(reportId: string, userId: string): Promise<boolean> {
+  return canView(reportId, userId)
+}
+
+export async function canShare(reportId: string, userId: string): Promise<boolean> {
+  return canEdit(reportId, userId)
+}
+
+export async function canSchedule(reportId: string, userId: string): Promise<boolean> {
+  return canEdit(reportId, userId)
+}
+
+export async function getPermissionDetails(reportId: string, userId: string): Promise<PermissionDetails> {
+  const [canViewResult, canEditResult] = await Promise.all([
+    canView(reportId, userId),
+    canEdit(reportId, userId),
+  ])
+
+  return {
+    canView: canViewResult,
+    canExecute: canViewResult,
+    canEdit: canEditResult,
+    canShare: canEditResult,
+    canSchedule: canEditResult,
+  }
 }

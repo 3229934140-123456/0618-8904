@@ -180,13 +180,28 @@ router.get('/:id/permissions', async (req: Request, res: Response) => {
 router.get('/:id/permission', async (req: Request, res: Response) => {
   try {
     const userId = (req.query.userId as string) || 'u-admin'
-    const canEdit = await permissionService.canEdit(req.params.id, userId)
-    const canView = canEdit || await permissionService.canView(req.params.id, userId)
-    if (!canView) {
+    const details = await permissionService.getPermissionDetails(req.params.id, userId)
+    if (!details.canView) {
       res.status(403).json({ success: false, error: '无查看权限' })
       return
     }
-    res.json({ success: true, data: { canView, canEdit } })
+    res.json({ success: true, data: details })
+  } catch (err: unknown) {
+    res.status(500).json({ success: false, error: (err as Error).message })
+  }
+})
+
+router.get('/:id/tasks', async (req: Request, res: Response) => {
+  try {
+    const userId = (req.query.userId as string) || 'u-admin'
+    const limit = parseInt(req.query.limit as string) || 20
+    const ok = await permissionService.canView(req.params.id, userId)
+    if (!ok) {
+      res.status(403).json({ success: false, error: '无查看权限' })
+      return
+    }
+    const tasks = await queryService.listAsyncTasksByReport(req.params.id, userId, limit)
+    res.json({ success: true, data: tasks })
   } catch (err: unknown) {
     res.status(500).json({ success: false, error: (err as Error).message })
   }

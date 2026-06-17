@@ -73,3 +73,13 @@ export async function previewTable(dataSourceId: string, tableName: string): Pro
     dsDb.close()
   }
 }
+
+export async function rescanTables(dataSourceId: string): Promise<{ tables: TableMeta[]; message: string }> {
+  const tables = await getTables(dataSourceId)
+  const newTables = tables.length
+  const totalColumns = tables.reduce((sum, t) => sum + t.columns.length, 0)
+  return {
+    tables,
+    message: `扫描完成，共发现 ${newTables} 张表，${totalColumns} 个字段`,
+  }
+}

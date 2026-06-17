@@ -15,8 +15,19 @@ import {
   Pencil,
   Share2,
   Clock,
+  History,
+  X,
+  CheckCircle2,
+  XCircle,
+  Clock3,
+  Play,
+  Eye,
+  Settings,
+  ShieldCheck,
+  Calendar,
+  ChevronRight,
 } from 'lucide-react';
-import type { ChartType, QueryRequest, AsyncTask } from '../../shared/types';
+import type { ChartType, QueryRequest, AsyncTask, PermissionDetails } from '../../shared/types';
 import { useReportStore } from '../stores/report.store';
 import ChartRenderer from '../components/chart/ChartRenderer';
 import DrillDownBreadcrumb from '../components/chart/DrillDownBreadcrumb';
@@ -30,6 +41,230 @@ const CHART_TOGGLE: { type: ChartType; icon: typeof BarChart2; label: string }[]
   { type: 'scatter', icon: ScatterChartIcon, label: '散点图' },
   { type: 'table', icon: Table2, label: '数据表格' },
 ];
+
+const PERMISSION_ITEMS: { key: keyof PermissionDetails; label: string; icon: typeof Eye }[] = [
+  { key: 'canView', label: '查看报表', icon: Eye },
+  { key: 'canExecute', label: '执行查询', icon: Play },
+  { key: 'canEdit', label: '编辑报表', icon: Pencil },
+  { key: 'canShare', label: '分享报表', icon: Share2 },
+  { key: 'canSchedule', label: '定时任务', icon: Calendar },
+];
+
+function formatTime(iso: string): string {
+  const d = new Date(iso);
+  const now = new Date();
+  const diff = now.getTime() - d.getTime();
+  if (diff < 60000) return '刚刚';
+  if (diff < 3600000) return `${Math.floor(diff / 60000)} 分钟前`;
+  if (diff < 86400000) return `${Math.floor(diff / 3600000)} 小时前`;
+  return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
+
+function TaskStatusBadge({ status }: { status: AsyncTask['status'] }) {
+  const config = {
+    pending: { icon: Clock3, color: 'bg-amber-500/15 text-amber-400 border-amber-500/30', label: '等待中' },
+    running: { icon: Loader2, color: 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30', label: '执行中' },
+    completed: { icon: CheckCircle2, color: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30', label: '已完成' },
+    failed: { icon: XCircle, color: 'bg-rose-500/15 text-rose-400 border-rose-500/30', label: '失败' },
+  }[status];
+  const Icon = config.icon;
+  return (
+    <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium border ${config.color}`}>
+      {status === 'running' ? <Icon className="w-3 h-3 animate-spin" /> : <Icon className="w-3 h-3" />}
+      {config.label}
+    </span>
+  );
+}
+
+function AsyncProgressCard({
+  task,
+  onClose,
+  onRetry,
+}: {
+  task: AsyncTask;
+  onClose: () => void;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="glass-card p-5 mb-6 border border-cyan-500/20">
+      <div className="flex items-start justify-between mb-4">
+        <div className="flex items-center gap-3">
+          {task.status === 'running' && <Loader2 className="w-6 h-6 text-cyan-400 animate-spin" />}
+          {task.status === 'completed' && <CheckCircle2 className="w-6 h-6 text-emerald-400" />}
+          {task.status === 'failed' && <XCircle className="w-6 h-6 text-rose-400" />}
+          {task.status === 'pending' && <Clock3 className="w-6 h-6 text-amber-400" />}
+          <div>
+            <h4 className="font-semibold text-white">
+              {task.status === 'pending' && '查询任务已提交'}
+              {task.status === 'running' && '正在查询大数据量报表'}
+              {task.status === 'completed' && '查询完成'}
+              {task.status === 'failed' && '查询失败'}
+            </h4>
+            <p className="text-xs text-slate-400 mt-0.5">
+              任务 ID: {task.id.substring(0, 8)}...
+            </p>
+          </div>
+        </div>
+        <button onClick={onClose} className="text-slate-500 hover:text-white transition-colors">
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      <div className="grid grid-cols-3 gap-4 text-sm">
+        <div>
+          <span className="text-slate-500">当前状态</span>
+          <div className="mt-1">
+            <TaskStatusBadge status={task.status} />
+          </div>
+        </div>
+        <div>
+          <span className="text-slate-500">提交时间</span>
+          <p className="text-white mt-1">{formatTime(task.createdAt)}</p>
+        </div>
+        {task.completedAt && (
+          <div>
+            <span className="text-slate-500">完成时间</span>
+            <p className="text-white mt-1">{formatTime(task.completedAt)}</p>
+          </div>
+        )}
+      </div>
+
+      {task.summary && (
+        <div className="mt-4 pt-4 border-t border-white/10">
+          <span className="text-slate-500 text-sm">结果摘要</span>
+          <p className="text-cyan-400 font-medium mt-1">{task.summary}</p>
+        </div>
+      )}
+
+      {task.error && (
+        <div className="mt-4 pt-4 border-t border-white/10">
+          <span className="text-slate-500 text-sm">错误原因</span>
+          <p className="text-rose-400 mt-1 text-sm">{task.error}</p>
+        </div>
+      )}
+
+      {task.status === 'failed' && (
+        <div className="mt-4 flex justify-end">
+          <button onClick={onRetry} className="btn-primary text-sm">
+            重新查询
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function QueryHistoryPanel({
+  tasks,
+  currentTaskId,
+  onSelect,
+  onClose,
+}: {
+  tasks: AsyncTask[];
+  currentTaskId: string | null;
+  onSelect: (task: AsyncTask) => void;
+  onClose: () => void;
+}) {
+  return (
+    <div className="fixed right-0 top-0 h-full w-80 glass-card border-l border-white/10 z-50 flex flex-col shadow-2xl">
+      <div className="flex items-center justify-between p-4 border-b border-white/10">
+        <h3 className="font-semibold text-white flex items-center gap-2">
+          <History className="w-4 h-4 text-cyan-400" />
+          最近查询记录
+        </h3>
+        <button onClick={onClose} className="text-slate-500 hover:text-white transition-colors">
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+      <div className="flex-1 overflow-y-auto p-3 space-y-2">
+        {tasks.length === 0 ? (
+          <p className="text-sm text-slate-500 text-center py-8">暂无查询记录</p>
+        ) : (
+          tasks.map((task) => (
+            <button
+              key={task.id}
+              onClick={() => onSelect(task)}
+              className={`w-full text-left p-3 rounded-lg transition-all ${
+                currentTaskId === task.id
+                  ? 'bg-cyan-500/15 border border-cyan-500/30'
+                  : 'hover:bg-white/5 border border-transparent'
+              }`}
+            >
+              <div className="flex items-center justify-between mb-1.5">
+                <TaskStatusBadge status={task.status} />
+                {currentTaskId === task.id && (
+                  <span className="text-xs text-cyan-400">当前查看</span>
+                )}
+              </div>
+              {task.summary && (
+                <p className="text-sm text-slate-300 line-clamp-2 mb-1">{task.summary}</p>
+              )}
+              <p className="text-xs text-slate-500">{formatTime(task.createdAt)}</p>
+            </button>
+          ))
+        )}
+      </div>
+      <div className="p-3 border-t border-white/10">
+        <p className="text-xs text-slate-500 text-center">最多显示最近 20 条记录</p>
+      </div>
+    </div>
+  );
+}
+
+function PermissionPanel({
+  permission,
+  onClose,
+}: {
+  permission: PermissionDetails;
+  onClose: () => void;
+}) {
+  return (
+    <div className="fixed right-0 top-0 h-full w-80 glass-card border-l border-white/10 z-50 flex flex-col shadow-2xl">
+      <div className="flex items-center justify-between p-4 border-b border-white/10">
+        <h3 className="font-semibold text-white flex items-center gap-2">
+          <ShieldCheck className="w-4 h-4 text-cyan-400" />
+          我的权限
+        </h3>
+        <button onClick={onClose} className="text-slate-500 hover:text-white transition-colors">
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+      <div className="flex-1 overflow-y-auto p-4 space-y-3">
+        {PERMISSION_ITEMS.map(({ key, label, icon: Icon }) => (
+          <div
+            key={key}
+            className={`flex items-center gap-3 p-3 rounded-lg border ${
+              permission[key]
+                ? 'bg-emerald-500/10 border-emerald-500/20'
+                : 'bg-slate-500/10 border-slate-500/20 opacity-60'
+            }`}
+          >
+            <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${
+              permission[key] ? 'bg-emerald-500/20 text-emerald-400' : 'bg-slate-500/20 text-slate-500'
+            }`}>
+              <Icon className="w-4 h-4" />
+            </div>
+            <div className="flex-1">
+              <p className={`font-medium text-sm ${permission[key] ? 'text-white' : 'text-slate-500'}`}>
+                {label}
+              </p>
+            </div>
+            {permission[key] ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+            ) : (
+              <XCircle className="w-4 h-4 text-slate-500" />
+            )}
+          </div>
+        ))}
+      </div>
+      <div className="p-4 border-t border-white/10">
+        <p className="text-xs text-slate-500">
+          权限由报表所有者设置，如需更多权限请联系管理员
+        </p>
+      </div>
+    </div>
+  );
+}
 
 export default function ReportViewPage() {
   const { id } = useParams<{ id: string }>();
@@ -52,8 +287,34 @@ export default function ReportViewPage() {
   const [asyncTask, setAsyncTask] = useState<AsyncTask | null>(null);
   const [asyncPolling, setAsyncPolling] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
-  const [permission, setPermission] = useState<{ canView: boolean; canEdit: boolean }>({ canView: true, canEdit: true });
+  const [permission, setPermission] = useState<PermissionDetails>({
+    canView: true,
+    canExecute: true,
+    canEdit: true,
+    canShare: true,
+    canSchedule: true,
+  });
+  const [showProgress, setShowProgress] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [showPermission, setShowPermission] = useState(false);
+  const [taskHistory, setTaskHistory] = useState<AsyncTask[]>([]);
+  const [currentTaskId, setCurrentTaskId] = useState<string | null>(null);
+
   const pollingRef = useRef<number | null>(null);
+
+  const fetchTaskHistory = useCallback(async (reportId: string) => {
+    try {
+      const res = await fetch(`/api/reports/${reportId}/tasks?userId=u-admin&limit=20`);
+      if (res.ok) {
+        const json = await res.json();
+        if (json.success && json.data) {
+          setTaskHistory(json.data);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const buildRequest = useCallback((): QueryRequest | null => {
     if (!currentReport) return null;
@@ -88,7 +349,7 @@ export default function ReportViewPage() {
     try {
       const res = await fetch(`/api/reports/${reportId}/permission?userId=u-admin`);
       if (res.status === 403) {
-        setPermission({ canView: false, canEdit: false });
+        setPermission({ canView: false, canExecute: false, canEdit: false, canShare: false, canSchedule: false });
         return;
       }
       const json = await res.json();
@@ -96,7 +357,7 @@ export default function ReportViewPage() {
         setPermission(json.data);
       }
     } catch {
-      setPermission({ canView: true, canEdit: true });
+      setPermission({ canView: true, canExecute: true, canEdit: true, canShare: true, canSchedule: true });
     }
   }, []);
 
@@ -105,6 +366,7 @@ export default function ReportViewPage() {
       clearInterval(pollingRef.current);
     }
     setAsyncPolling(true);
+    setShowProgress(true);
 
     const doPoll = async () => {
       try {
@@ -115,6 +377,7 @@ export default function ReportViewPage() {
         }
         const task = await res.json();
         setAsyncTask(task);
+        setCurrentTaskId(taskId);
 
         if (task.status === 'completed') {
           stopPolling();
@@ -122,10 +385,13 @@ export default function ReportViewPage() {
           setAsyncPolling(false);
           setToast('查询完成');
           setTimeout(() => setToast(null), 3000);
+          fetchTaskHistory(task.reportId);
+          localStorage.setItem(`lastTask_${task.reportId}`, taskId);
         } else if (task.status === 'failed') {
           stopPolling();
           useReportStore.setState({ error: task.error ?? '查询失败', loading: false, queryResult: null });
           setAsyncPolling(false);
+          fetchTaskHistory(task.reportId);
         }
       } catch {
         stopPolling();
@@ -144,9 +410,36 @@ export default function ReportViewPage() {
     doPoll();
 
     return () => stopPolling();
-  }, []);
+  }, [fetchTaskHistory]);
+
+  const loadTaskResult = useCallback(async (task: AsyncTask) => {
+    setCurrentTaskId(task.id);
+    setAsyncTask(task);
+    if (task.result) {
+      useReportStore.setState({ queryResult: task.result, loading: false, error: null });
+      localStorage.setItem(`lastTask_${task.reportId}`, task.id);
+    } else if (task.status === 'pending' || task.status === 'running') {
+      pollTask(task.id);
+    }
+  }, [pollTask]);
 
   const runInitialQuery = useCallback(async (report: { id: string; config: any; dataSourceId: string; tableName: string }) => {
+    const lastTaskId = localStorage.getItem(`lastTask_${report.id}`);
+    if (lastTaskId) {
+      try {
+        const res = await fetch(`/api/tasks/${lastTaskId}`);
+        if (res.ok) {
+          const task = await res.json();
+          if (task && task.status === 'completed' && task.result) {
+            loadTaskResult(task);
+            return;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
     const levels = report.config.drillDown?.levels ?? [];
     let dimensions = report.config.dimensions;
     if (levels.length > 0) {
@@ -178,15 +471,17 @@ export default function ReportViewPage() {
       }
       const response = await res.json();
       if (response.type === 'async' && response.taskId) {
-        setAsyncTask({ id: response.taskId, reportId: report.id, status: 'pending', createdAt: new Date().toISOString() });
+        setAsyncTask({ id: response.taskId, reportId: report.id, userId: 'u-admin', status: 'pending', createdAt: new Date().toISOString() });
+        setCurrentTaskId(response.taskId);
         pollTask(response.taskId);
       } else {
         useReportStore.setState({ queryResult: response.data ?? null, loading: false });
+        setCurrentTaskId(null);
       }
     } catch (err: any) {
       useReportStore.setState({ error: err.message ?? '查询失败', loading: false });
     }
-  }, [pollTask]);
+  }, [pollTask, loadTaskResult]);
 
   useEffect(() => {
     if (!id) return;
@@ -197,11 +492,14 @@ export default function ReportViewPage() {
         useReportStore.setState({ currentReport: report, drillPath: [], drillFilters: [] });
         setActiveChartType(report.chartType);
         await fetchPermission(report.id);
+        await fetchTaskHistory(report.id);
 
-        const params = new URLSearchParams(location.search);
-        const taskId = params.get('taskId');
-        if (taskId) {
-          pollTask(taskId);
+        const searchParams = new URLSearchParams(location.search);
+        const relatedId = searchParams.get('relatedId') || '';
+        const taskIdFromUrl = searchParams.get('taskId') || (relatedId.includes('?taskId=') ? relatedId.split('?taskId=')[1] : '');
+
+        if (taskIdFromUrl) {
+          pollTask(taskIdFromUrl);
         } else {
           runInitialQuery(report);
         }
@@ -214,7 +512,7 @@ export default function ReportViewPage() {
         pollingRef.current = null;
       }
     };
-  }, [id, fetchReports, fetchPermission, pollTask, runInitialQuery, location.search]);
+  }, [id, fetchReports, fetchPermission, pollTask, runInitialQuery, location.search, fetchTaskHistory]);
 
   useEffect(() => {
     if (drillFilters.length > 0 && currentReport) {
@@ -279,6 +577,13 @@ export default function ReportViewPage() {
     }
   };
 
+  const handleRetry = () => {
+    if (currentReport) {
+      setShowProgress(false);
+      runInitialQuery(currentReport);
+    }
+  };
+
   if (!permission.canView) {
     return (
       <div className="space-y-6">
@@ -330,7 +635,7 @@ export default function ReportViewPage() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className={`space-y-6 transition-all ${showHistory || showPermission ? 'pr-80' : ''}`}>
       <Link to="/reports" className="inline-flex items-center gap-2 text-sm text-slate-400 hover:text-cyan-400 transition-colors">
         <ArrowLeft className="w-4 h-4" />
         返回报表列表
@@ -344,6 +649,27 @@ export default function ReportViewPage() {
           </h2>
         </div>
         <div className="flex items-center gap-2">
+          <button
+            onClick={() => { setShowPermission(true); setShowHistory(false); }}
+            className="btn-secondary"
+            title="查看我的权限"
+          >
+            <ShieldCheck className="w-4 h-4" />
+            权限
+          </button>
+          <button
+            onClick={() => { setShowHistory(true); setShowPermission(false); }}
+            className="btn-secondary"
+            title="查看查询历史"
+          >
+            <History className="w-4 h-4" />
+            历史
+            {taskHistory.length > 0 && (
+              <span className="ml-1 text-xs bg-cyan-500/20 text-cyan-400 px-1.5 rounded-full">
+                {taskHistory.length}
+              </span>
+            )}
+          </button>
           {permission.canEdit && (
             <>
               <Link to={`/reports/designer/${currentReport?.id}`} className="btn-secondary">
@@ -366,6 +692,14 @@ export default function ReportViewPage() {
           </button>
         </div>
       </div>
+
+      {showProgress && asyncTask && (
+        <AsyncProgressCard
+          task={asyncTask}
+          onClose={() => setShowProgress(false)}
+          onRetry={handleRetry}
+        />
+      )}
 
       <div className="flex items-center gap-2">
         {CHART_TOGGLE.map(({ type, icon: Icon, label }) => (
@@ -400,18 +734,27 @@ export default function ReportViewPage() {
         >
           数据表格
         </button>
+        <button
+          onClick={() => currentReport && runInitialQuery(currentReport)}
+          className="ml-auto text-sm px-3 py-1 rounded-md text-cyan-400 hover:bg-cyan-500/10 transition-all flex items-center gap-1.5"
+        >
+          <Play className="w-3.5 h-3.5" />
+          重新查询
+        </button>
         {asyncTask && (
-          <div className={`ml-auto flex items-center gap-2 text-xs px-3 py-1 rounded-full ${
-            asyncTask.status === 'completed' ? 'bg-emerald-500/15 text-emerald-400' :
-            asyncTask.status === 'failed' ? 'bg-rose-500/15 text-rose-400' :
-            'bg-cyan-500/15 text-cyan-400'
+          <div className={`flex items-center gap-2 text-xs px-3 py-1 rounded-full border ${
+            asyncTask.status === 'completed' ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' :
+            asyncTask.status === 'failed' ? 'bg-rose-500/15 text-rose-400 border-rose-500/30' :
+            'bg-cyan-500/15 text-cyan-400 border-cyan-500/30'
           }`}>
-            {asyncTask.status === 'pending' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            {asyncTask.status === 'pending' && <Clock3 className="w-3.5 h-3.5" />}
             {asyncTask.status === 'running' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-            {asyncTask.status === 'completed' && '查询完成'}
-            {asyncTask.status === 'failed' && '查询失败'}
+            {asyncTask.status === 'completed' && <CheckCircle2 className="w-3.5 h-3.5" />}
+            {asyncTask.status === 'failed' && <XCircle className="w-3.5 h-3.5" />}
             {asyncTask.status === 'pending' && '等待执行'}
             {asyncTask.status === 'running' && '查询中...'}
+            {asyncTask.status === 'completed' && '查询完成'}
+            {asyncTask.status === 'failed' && '查询失败'}
           </div>
         )}
       </div>
@@ -438,8 +781,29 @@ export default function ReportViewPage() {
         )}
       </div>
 
+      {showHistory && (
+        <QueryHistoryPanel
+          tasks={taskHistory}
+          currentTaskId={currentTaskId}
+          onSelect={(task) => {
+            loadTaskResult(task);
+            if (task.status === 'completed') {
+              setShowProgress(true);
+            }
+          }}
+          onClose={() => setShowHistory(false)}
+        />
+      )}
+
+      {showPermission && (
+        <PermissionPanel
+          permission={permission}
+          onClose={() => setShowPermission(false)}
+        />
+      )}
+
       {toast && (
-        <div className="fixed bottom-6 right-6 bg-cyan-500/20 border border-cyan-500/30 text-cyan-400 px-4 py-2.5 rounded-lg text-sm shadow-xl animate-pulse">
+        <div className="fixed bottom-6 right-6 bg-cyan-500/20 border border-cyan-500/30 text-cyan-400 px-4 py-2.5 rounded-lg text-sm shadow-xl animate-pulse z-50">
           {toast}
         </div>
       )}
