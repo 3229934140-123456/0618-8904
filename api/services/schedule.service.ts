@@ -4,9 +4,9 @@ import { writeFileSync, mkdirSync, existsSync } from 'fs'
 import { dirname, join } from 'path'
 import { getDb } from '../db/database.js'
 import { getReport } from './report.service.js'
-import { executeQuery } from './query.service.js'
+import { executeQuery, getAsyncTask } from './query.service.js'
 import * as notificationService from './notification.service.js'
-import type { ScheduleTask, TaskLog, QueryResult } from '../../shared/types.js'
+import type { ScheduleTask, TaskLog, QueryResult, AsyncTask } from '../../shared/types.js'
 
 const scheduledJobs = new Map<string, cron.ScheduledTask>()
 const EMAIL_OUTBOX_DIR = join(process.cwd(), 'data', 'email_outbox')
@@ -35,20 +35,40 @@ async function rowToScheduleTask(row: Record<string, unknown>): Promise<Schedule
   return task
 }
 
+async function waitForAsyncTask(taskId: string, timeoutMs = 120000): Promise<AsyncTask> {
+  const startTime = Date.now()
+  while (Date.now() - startTime < timeoutMs) {
+    const task = await getAsyncTask(taskId)
+    if (!task) throw new Error('异步任务不存在')
+    if (task.status === 'completed') return task
+    if (task.status === 'failed') throw new Error(task.error || '异步查询失败')
+    await new Promise(r => setTimeout(r, 2000))
+  }
+  throw new Error('异步查询超时（2分钟）')
+}
+
 async function runScheduleTask(scheduleId: string, reportId: string) {
   const db = await getDb()
   const logId = uuidv4()
   const now = new Date().toISOString()
+
+  let taskType: ScheduleTask['type'] = 'refresh'
+  let reportTitle = '未知报表'
+  let createdBy = 'u-admin'
+  let finalStatus: 'success' | 'failed' = 'success'
+  let finalMessage = ''
 
   try {
     const scheduleRow = db.prepare(
       'SELECT * FROM schedule_tasks WHERE id = ?'
     ).get(scheduleId) as Record<string, unknown> | undefined
     if (!scheduleRow) throw new Error('Schedule not found')
-    const taskType = scheduleRow.type as ScheduleTask['type']
+    taskType = scheduleRow.type as ScheduleTask['type']
 
     const report = await getReport(reportId)
-    if (!report) throw new Error('Report not found')
+    if (!report) throw new Error('报表不存在')
+    reportTitle = report.title
+    createdBy = report.createdBy
 
     const request = {
       dataSourceId: report.dataSourceId,
@@ -58,22 +78,36 @@ async function runScheduleTask(scheduleId: string, reportId: string) {
       filters: report.config.filters,
       sorts: report.config.sorts,
       limit: report.config.limit,
+      userId: report.createdBy,
+      reportId: reportId,
     }
 
-    const response = await executeQuery(request)
     let queryResult: QueryResult | undefined
+
+    const response = await executeQuery(request)
     if (response.type === 'sync' && response.data) {
       queryResult = response.data as QueryResult
     } else if (response.type === 'async' && response.taskId) {
-      await new Promise((resolve) => setTimeout(resolve, 500))
+      finalMessage = '检测到大数据量，等待异步查询完成...'
+      const task = await waitForAsyncTask(response.taskId)
+      queryResult = task.result
+      if (!queryResult) throw new Error('异步查询返回空结果')
+    } else {
+      throw new Error('查询未返回有效结果')
     }
 
-    let message = 'Schedule executed successfully'
-
-    if (taskType === 'email' && scheduleRow.email_config) {
+    if (taskType === 'email') {
+      if (!scheduleRow.email_config) {
+        throw new Error('邮件任务缺少邮件配置')
+      }
       const emailConfig = JSON.parse(scheduleRow.email_config as string) as { recipients: string[]; format: 'html' | 'pdf' }
+      if (!emailConfig.recipients || emailConfig.recipients.length === 0) {
+        throw new Error('收件人列表为空，请检查定时任务配置')
+      }
+
       const emailFile = await sendReportEmail(report.title, emailConfig.recipients, queryResult, scheduleId)
-      message = `邮件已发送至 ${emailConfig.recipients.join(', ')}，快照已保存: ${emailFile}`
+      finalMessage = `邮件发送成功，共 ${emailConfig.recipients.length} 位收件人，快照已保存: ${emailFile}`
+      finalStatus = 'success'
 
       await notificationService.createNotification({
         userId: report.createdBy,
@@ -82,42 +116,47 @@ async function runScheduleTask(scheduleId: string, reportId: string) {
         message: `报表"${report.title}"快照已发送至 ${emailConfig.recipients.length} 个邮箱`,
         relatedId: reportId,
       })
+    } else {
+      finalMessage = `定时刷新完成，共 ${queryResult.total} 条数据`
+      finalStatus = 'success'
+    }
+  } catch (err: unknown) {
+    finalStatus = 'failed'
+    const errorMsg = (err as Error).message
+    if (errorMsg.includes('异步查询超时')) {
+      finalMessage = `失败：异步查询超时（2分钟） - ${errorMsg}`
+    } else if (errorMsg.includes('异步查询失败')) {
+      finalMessage = `失败：报表查询执行失败 - ${errorMsg}`
+    } else if (errorMsg.includes('收件人列表为空')) {
+      finalMessage = `失败：${errorMsg}`
+    } else if (errorMsg.includes('邮件配置') || errorMsg.includes('缺少')) {
+      finalMessage = `失败：配置错误 - ${errorMsg}`
+    } else if (errorMsg.includes('报表不存在')) {
+      finalMessage = `失败：报表已被删除`
+    } else {
+      finalMessage = `失败：${errorMsg}`
     }
 
-    db.prepare(
-      'INSERT INTO task_logs (id, schedule_id, status, message, executed_at) VALUES (?, ?, ?, ?, ?)'
-    ).run(logId, scheduleId, 'success', message, now)
-
-    db.prepare(
-      'UPDATE schedule_tasks SET last_run_at = ?, last_run_status = ? WHERE id = ?'
-    ).run(now, 'success', scheduleId)
-
-    db.save()
-  } catch (err: unknown) {
-    const msg = (err as Error).message
-    db.prepare(
-      'INSERT INTO task_logs (id, schedule_id, status, message, executed_at) VALUES (?, ?, ?, ?, ?)'
-    ).run(logId, scheduleId, 'failed', msg, now)
-
-    db.prepare(
-      'UPDATE schedule_tasks SET last_run_at = ?, last_run_status = ? WHERE id = ?'
-    ).run(now, 'failed', scheduleId)
-
-    db.save()
-
     try {
-      const report = await getReport(reportId)
-      if (report) {
-        await notificationService.createNotification({
-          userId: report.createdBy,
-          type: 'schedule_complete',
-          title: '定时任务执行失败',
-          message: `报表"${report.title}"定时任务失败: ${msg}`,
-          relatedId: reportId,
-        })
-      }
+      await notificationService.createNotification({
+        userId: createdBy,
+        type: 'schedule_complete',
+        title: '定时任务执行失败',
+        message: `报表"${reportTitle}"定时任务失败: ${finalMessage}`,
+        relatedId: reportId,
+      })
     } catch { /* ignore */ }
   }
+
+  db.prepare(
+    'INSERT INTO task_logs (id, schedule_id, status, message, executed_at) VALUES (?, ?, ?, ?, ?)'
+  ).run(logId, scheduleId, finalStatus, finalMessage, now)
+
+  db.prepare(
+    'UPDATE schedule_tasks SET last_run_at = ?, last_run_status = ? WHERE id = ?'
+  ).run(now, finalStatus, scheduleId)
+
+  db.save()
 }
 
 function buildReportHtml(title: string, result: QueryResult | undefined): string {
@@ -281,3 +320,5 @@ export async function startScheduler() {
     scheduleJob(task)
   }
 }
+
+export { runScheduleTask, waitForAsyncTask }

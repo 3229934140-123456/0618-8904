@@ -1,5 +1,5 @@
-import { useState, useEffect, useCallback } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import { useParams, useLocation, Link } from 'react-router-dom';
 import {
   ArrowLeft,
   BarChart3,
@@ -12,8 +12,11 @@ import {
   ScatterChart as ScatterChartIcon,
   Loader2,
   AlertCircle,
+  Pencil,
+  Share2,
+  Clock,
 } from 'lucide-react';
-import type { ChartType, QueryRequest } from '../../shared/types';
+import type { ChartType, QueryRequest, AsyncTask } from '../../shared/types';
 import { useReportStore } from '../stores/report.store';
 import ChartRenderer from '../components/chart/ChartRenderer';
 import DrillDownBreadcrumb from '../components/chart/DrillDownBreadcrumb';
@@ -30,6 +33,7 @@ const CHART_TOGGLE: { type: ChartType; icon: typeof BarChart2; label: string }[]
 
 export default function ReportViewPage() {
   const { id } = useParams<{ id: string }>();
+  const location = useLocation();
   const {
     currentReport,
     queryResult,
@@ -45,8 +49,11 @@ export default function ReportViewPage() {
 
   const [activeChartType, setActiveChartType] = useState<ChartType>('bar');
   const [viewMode, setViewMode] = useState<'chart' | 'table'>('chart');
+  const [asyncTask, setAsyncTask] = useState<AsyncTask | null>(null);
   const [asyncPolling, setAsyncPolling] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [permission, setPermission] = useState<{ canView: boolean; canEdit: boolean }>({ canView: true, canEdit: true });
+  const pollingRef = useRef<number | null>(null);
 
   const buildRequest = useCallback((): QueryRequest | null => {
     if (!currentReport) return null;
@@ -77,6 +84,110 @@ export default function ReportViewPage() {
     await executeReport(request);
   }, [buildRequest, executeReport]);
 
+  const fetchPermission = useCallback(async (reportId: string) => {
+    try {
+      const res = await fetch(`/api/reports/${reportId}/permission?userId=u-admin`);
+      if (res.status === 403) {
+        setPermission({ canView: false, canEdit: false });
+        return;
+      }
+      const json = await res.json();
+      if (json.success && json.data) {
+        setPermission(json.data);
+      }
+    } catch {
+      setPermission({ canView: true, canEdit: true });
+    }
+  }, []);
+
+  const pollTask = useCallback(async (taskId: string) => {
+    if (pollingRef.current) {
+      clearInterval(pollingRef.current);
+    }
+    setAsyncPolling(true);
+
+    const doPoll = async () => {
+      try {
+        const res = await fetch(`/api/tasks/${taskId}`);
+        if (!res.ok) {
+          stopPolling();
+          return;
+        }
+        const task = await res.json();
+        setAsyncTask(task);
+
+        if (task.status === 'completed') {
+          stopPolling();
+          useReportStore.setState({ queryResult: task.result ?? null, loading: false, error: null });
+          setAsyncPolling(false);
+          setToast('查询完成');
+          setTimeout(() => setToast(null), 3000);
+        } else if (task.status === 'failed') {
+          stopPolling();
+          useReportStore.setState({ error: task.error ?? '查询失败', loading: false, queryResult: null });
+          setAsyncPolling(false);
+        }
+      } catch {
+        stopPolling();
+        setAsyncPolling(false);
+      }
+    };
+
+    const stopPolling = () => {
+      if (pollingRef.current) {
+        clearInterval(pollingRef.current);
+        pollingRef.current = null;
+      }
+    };
+
+    pollingRef.current = window.setInterval(doPoll, 2000);
+    doPoll();
+
+    return () => stopPolling();
+  }, []);
+
+  const runInitialQuery = useCallback(async (report: { id: string; config: any; dataSourceId: string; tableName: string }) => {
+    const levels = report.config.drillDown?.levels ?? [];
+    let dimensions = report.config.dimensions;
+    if (levels.length > 0) {
+      dimensions = [{ column: levels[0].column, alias: levels[0].column }];
+    }
+    const request: QueryRequest = {
+      dataSourceId: report.dataSourceId,
+      tableName: report.tableName,
+      dimensions,
+      measures: report.config.measures,
+      filters: report.config.filters,
+      sorts: report.config.sorts,
+      limit: report.config.limit,
+      userId: 'u-admin',
+      reportId: report.id,
+    } as any;
+
+    useReportStore.setState({ loading: true, error: null });
+    try {
+      const res = await fetch('/api/reports/execute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(request),
+      });
+      if (!res.ok) {
+        const err = await res.json();
+        useReportStore.setState({ error: err.error ?? '查询失败', loading: false });
+        return;
+      }
+      const response = await res.json();
+      if (response.type === 'async' && response.taskId) {
+        setAsyncTask({ id: response.taskId, reportId: report.id, status: 'pending', createdAt: new Date().toISOString() });
+        pollTask(response.taskId);
+      } else {
+        useReportStore.setState({ queryResult: response.data ?? null, loading: false });
+      }
+    } catch (err: any) {
+      useReportStore.setState({ error: err.message ?? '查询失败', loading: false });
+    }
+  }, [pollTask]);
+
   useEffect(() => {
     if (!id) return;
     (async () => {
@@ -85,61 +196,25 @@ export default function ReportViewPage() {
       if (report) {
         useReportStore.setState({ currentReport: report, drillPath: [], drillFilters: [] });
         setActiveChartType(report.chartType);
-        const levels = report.config.drillDown?.levels ?? [];
-        const initialDepth = 0;
-        let dimensions = report.config.dimensions;
-        if (levels.length > 0) {
-          dimensions = [{ column: levels[0].column, alias: levels[0].column }];
-        }
-        const request: QueryRequest = {
-          dataSourceId: report.dataSourceId,
-          tableName: report.tableName,
-          dimensions,
-          measures: report.config.measures,
-          filters: report.config.filters,
-          sorts: report.config.sorts,
-          limit: report.config.limit,
-        };
-        const res = await fetch('/api/reports/execute', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(request),
-        });
-        if (!res.ok) return;
-        const response = await res.json();
-        if (response.type === 'async' && response.taskId) {
-          setAsyncPolling(true);
-          pollTask(response.taskId);
+        await fetchPermission(report.id);
+
+        const params = new URLSearchParams(location.search);
+        const taskId = params.get('taskId');
+        if (taskId) {
+          pollTask(taskId);
         } else {
-          useReportStore.setState({ queryResult: response.data ?? null });
+          runInitialQuery(report);
         }
       }
     })();
-  }, [id, fetchReports]);
 
-  const pollTask = async (taskId: string) => {
-    const interval = setInterval(async () => {
-      try {
-        const res = await fetch(`/api/tasks/${taskId}`);
-        if (!res.ok) return;
-        const task = await res.json();
-        if (task.status === 'completed') {
-          clearInterval(interval);
-          setAsyncPolling(false);
-          useReportStore.setState({ queryResult: task.result ?? null, loading: false });
-          setToast('查询完成');
-          setTimeout(() => setToast(null), 3000);
-        } else if (task.status === 'failed') {
-          clearInterval(interval);
-          setAsyncPolling(false);
-          useReportStore.setState({ error: task.error ?? '查询失败', loading: false });
-        }
-      } catch {
-        clearInterval(interval);
-        setAsyncPolling(false);
+    return () => {
+      if (pollingRef.current) {
+        clearInterval(pollingRef.current);
+        pollingRef.current = null;
       }
-    }, 2000);
-  };
+    };
+  }, [id, fetchReports, fetchPermission, pollTask, runInitialQuery, location.search]);
 
   useEffect(() => {
     if (drillFilters.length > 0 && currentReport) {
@@ -184,7 +259,43 @@ export default function ReportViewPage() {
     URL.revokeObjectURL(url);
   };
 
-  if (loading && !queryResult) {
+  const handleShare = async () => {
+    if (!currentReport || !permission.canEdit) return;
+    const userId = prompt('请输入要分享的用户ID（多个用逗号分隔）');
+    if (!userId) return;
+    const userIds = userId.split(',').map(u => u.trim()).filter(Boolean);
+    if (userIds.length === 0) return;
+    try {
+      await fetch(`/api/reports/${currentReport.id}/share`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userIds, permission: 'view' }),
+      });
+      setToast('分享成功');
+      setTimeout(() => setToast(null), 2000);
+    } catch {
+      setToast('分享失败');
+      setTimeout(() => setToast(null), 2000);
+    }
+  };
+
+  if (!permission.canView) {
+    return (
+      <div className="space-y-6">
+        <Link to="/reports" className="inline-flex items-center gap-2 text-sm text-slate-400 hover:text-cyan-400 transition-colors">
+          <ArrowLeft className="w-4 h-4" />
+          返回报表列表
+        </Link>
+        <div className="glass-card p-12 min-h-[400px] flex flex-col items-center justify-center">
+          <AlertCircle className="w-12 h-12 text-rose-400 mb-4" />
+          <h3 className="text-xl font-semibold text-white mb-2">无访问权限</h3>
+          <p className="text-slate-400">您没有查看此报表的权限，请联系报表所有者申请</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (loading && !queryResult && !asyncPolling) {
     return (
       <div className="space-y-6">
         <Link to="/reports" className="inline-flex items-center gap-2 text-sm text-slate-400 hover:text-cyan-400 transition-colors">
@@ -198,18 +309,21 @@ export default function ReportViewPage() {
     );
   }
 
-  if (error && !queryResult) {
+  if (error && !queryResult && !asyncPolling) {
     return (
       <div className="space-y-6">
         <Link to="/reports" className="inline-flex items-center gap-2 text-sm text-slate-400 hover:text-cyan-400 transition-colors">
           <ArrowLeft className="w-4 h-4" />
           返回报表列表
         </Link>
-        <div className="glass-card p-6 min-h-[500px] flex items-center justify-center">
-          <div className="flex items-center gap-2 text-red-400">
-            <AlertCircle className="w-5 h-5" />
-            <span>{error}</span>
+        <div className="glass-card p-6 min-h-[500px] flex flex-col items-center justify-center gap-4">
+          <div className="flex items-center gap-2 text-rose-400">
+            <AlertCircle className="w-6 h-6" />
+            <span className="text-lg">{error}</span>
           </div>
+          <button onClick={() => currentReport && runInitialQuery(currentReport)} className="btn-primary">
+            重新查询
+          </button>
         </div>
       </div>
     );
@@ -229,10 +343,28 @@ export default function ReportViewPage() {
             {currentReport?.title ?? '报表查看'}
           </h2>
         </div>
-        <button onClick={handleExport} className="btn-secondary" disabled={!queryResult}>
-          <Download className="w-4 h-4" />
-          导出
-        </button>
+        <div className="flex items-center gap-2">
+          {permission.canEdit && (
+            <>
+              <Link to={`/reports/designer/${currentReport?.id}`} className="btn-secondary">
+                <Pencil className="w-4 h-4" />
+                编辑
+              </Link>
+              <Link to={`/schedules?reportId=${currentReport?.id}`} className="btn-secondary">
+                <Clock className="w-4 h-4" />
+                定时任务
+              </Link>
+              <button onClick={handleShare} className="btn-secondary">
+                <Share2 className="w-4 h-4" />
+                分享
+              </button>
+            </>
+          )}
+          <button onClick={handleExport} className="btn-secondary" disabled={!queryResult}>
+            <Download className="w-4 h-4" />
+            导出
+          </button>
+        </div>
       </div>
 
       <div className="flex items-center gap-2">
@@ -268,15 +400,32 @@ export default function ReportViewPage() {
         >
           数据表格
         </button>
+        {asyncTask && (
+          <div className={`ml-auto flex items-center gap-2 text-xs px-3 py-1 rounded-full ${
+            asyncTask.status === 'completed' ? 'bg-emerald-500/15 text-emerald-400' :
+            asyncTask.status === 'failed' ? 'bg-rose-500/15 text-rose-400' :
+            'bg-cyan-500/15 text-cyan-400'
+          }`}>
+            {asyncTask.status === 'pending' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            {asyncTask.status === 'running' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            {asyncTask.status === 'completed' && '查询完成'}
+            {asyncTask.status === 'failed' && '查询失败'}
+            {asyncTask.status === 'pending' && '等待执行'}
+            {asyncTask.status === 'running' && '查询中...'}
+          </div>
+        )}
       </div>
 
       <DrillDownBreadcrumb path={breadcrumbPath} onNavigate={handleBreadcrumbNavigate} />
 
       <div className="glass-card p-6">
         {asyncPolling ? (
-          <div className="flex flex-col items-center justify-center h-64 gap-3">
-            <Loader2 className="w-8 h-8 text-cyan-400 animate-spin" />
-            <span className="text-slate-400 text-sm">查询中...</span>
+          <div className="flex flex-col items-center justify-center h-64 gap-4">
+            <Loader2 className="w-10 h-10 text-cyan-400 animate-spin" />
+            <div className="text-center">
+              <p className="text-slate-300 font-medium">大数据量查询中</p>
+              <p className="text-sm text-slate-500 mt-1">查询完成后会自动显示结果，也可在通知中心查看进度</p>
+            </div>
           </div>
         ) : viewMode === 'chart' ? (
           <ChartRenderer

@@ -201,7 +201,7 @@ async function executeAsyncQuery(request: QueryRequest & { userId?: string; repo
           type: 'query_complete',
           title: '查询完成',
           message: `大数据量报表查询已完成，共 ${result.total} 条结果`,
-          relatedId: reportId || taskId,
+          relatedId: reportId,
         })
       } finally {
         dsDb.close()
@@ -218,7 +218,7 @@ async function executeAsyncQuery(request: QueryRequest & { userId?: string; repo
         type: 'query_complete',
         title: '查询失败',
         message: `大数据量报表查询失败：${errorMsg}`,
-        relatedId: reportId || taskId,
+        relatedId: reportId,
       })
     }
   }, 0)

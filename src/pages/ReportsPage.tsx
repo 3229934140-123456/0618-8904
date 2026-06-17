@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useMemo, useCallback } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   BarChart3,
@@ -10,10 +10,11 @@ import {
   Pencil,
   Share2,
   X,
+  Loader2,
 } from 'lucide-react';
 import { useReportStore } from '@/stores/report.store';
 import { useDataSourceStore } from '@/stores/datasource.store';
-import type { ChartType, PermissionLevel } from '../../shared/types';
+import type { ChartType, PermissionLevel, Report } from '../../shared/types';
 
 const chartBadgeColor: Record<ChartType, string> = {
   bar: 'bg-cyan-500/15 text-cyan-400',
@@ -51,19 +52,48 @@ export default function ReportsPage() {
   const [shareModal, setShareModal] = useState<ShareModalState>({ open: false, reportId: '' });
   const [shareUsers, setShareUsers] = useState('');
   const [sharePermission, setSharePermission] = useState<PermissionLevel>('view');
+  const [editPermissions, setEditPermissions] = useState<Record<string, boolean>>({});
+  const [loadingPerms, setLoadingPerms] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     fetchReports();
     fetchDataSources();
   }, [fetchReports, fetchDataSources]);
 
+  const fetchPermission = useCallback(async (reportId: string) => {
+    if (editPermissions[reportId] !== undefined || loadingPerms[reportId]) return;
+    setLoadingPerms(prev => ({ ...prev, [reportId]: true }));
+    try {
+      const res = await fetch(`/api/reports/${reportId}/permission?userId=u-admin`);
+      if (res.ok) {
+        const json = await res.json();
+        if (json.success && json.data) {
+          setEditPermissions(prev => ({ ...prev, [reportId]: json.data.canEdit }));
+        }
+      }
+    } catch {
+      setEditPermissions(prev => ({ ...prev, [reportId]: false }));
+    } finally {
+      setLoadingPerms(prev => {
+        const next = { ...prev };
+        delete next[reportId];
+        return next;
+      });
+    }
+  }, [editPermissions, loadingPerms]);
+
+  const canEdit = (report: Report) => {
+    if (report.createdBy === 'u-admin') return true;
+    return editPermissions[report.id] ?? false;
+  };
+
   const dsNameMap = new Map(dataSources.map((ds) => [ds.id, ds.name]));
 
   const filtered = reports.filter((r) => {
     if (search && !r.title.toLowerCase().includes(search.toLowerCase())) return false;
-    if (activeTab === '我的报表') return r.createdBy === 'current';
+    if (activeTab === '我的报表') return r.createdBy === 'u-admin';
     if (activeTab === '收藏') return r.isFavorite;
-    if (activeTab === '已分享') return false;
+    if (activeTab === '已分享') return r.createdBy !== 'u-admin';
     return true;
   });
 
@@ -164,25 +194,35 @@ export default function ReportsPage() {
                 </button>
               </div>
 
-              <div className="absolute inset-0 bg-slate-950/70 rounded-xl flex items-center justify-center gap-3 opacity-0 group-hover:opacity-100 transition-opacity">
+              <div
+                className="absolute inset-0 bg-slate-950/70 rounded-xl flex items-center justify-center gap-3 opacity-0 group-hover:opacity-100 transition-opacity"
+                onMouseEnter={() => fetchPermission(r.id)}
+              >
                 <button
                   onClick={(e) => { e.stopPropagation(); navigate(`/reports/view/${r.id}`); }}
                   className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-cyan-500/20 text-cyan-400 hover:bg-cyan-500/30 text-sm transition-colors"
                 >
                   <Eye className="w-4 h-4" /> 查看
                 </button>
-                <button
-                  onClick={(e) => { e.stopPropagation(); navigate(`/reports/designer/${r.id}`); }}
-                  className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-500/20 text-slate-300 hover:bg-slate-500/30 text-sm transition-colors"
-                >
-                  <Pencil className="w-4 h-4" /> 编辑
-                </button>
-                <button
-                  onClick={(e) => { e.stopPropagation(); setShareModal({ open: true, reportId: r.id }); }}
-                  className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 text-sm transition-colors"
-                >
-                  <Share2 className="w-4 h-4" /> 分享
-                </button>
+                {canEdit(r) && (
+                  <>
+                    <button
+                      onClick={(e) => { e.stopPropagation(); navigate(`/reports/designer/${r.id}`); }}
+                      className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-500/20 text-slate-300 hover:bg-slate-500/30 text-sm transition-colors"
+                    >
+                      <Pencil className="w-4 h-4" /> 编辑
+                    </button>
+                    <button
+                      onClick={(e) => { e.stopPropagation(); setShareModal({ open: true, reportId: r.id }); }}
+                      className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 text-sm transition-colors"
+                    >
+                      <Share2 className="w-4 h-4" /> 分享
+                    </button>
+                  </>
+                )}
+                {loadingPerms[r.id] && (
+                  <Loader2 className="w-4 h-4 text-slate-400 animate-spin" />
+                )}
               </div>
             </div>
           ))}
