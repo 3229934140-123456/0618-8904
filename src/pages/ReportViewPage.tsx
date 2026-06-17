@@ -316,6 +316,21 @@ export default function ReportViewPage() {
     }
   }, []);
 
+  const extractTaskIdFromUrl = useCallback((search: string): string | null => {
+    const searchParams = new URLSearchParams(search);
+    const relatedId = searchParams.get('relatedId') || '';
+    const taskIdFromUrl = searchParams.get('taskId');
+    if (taskIdFromUrl) return taskIdFromUrl;
+    if (relatedId.includes('?taskId=')) {
+      const parts = relatedId.split('?taskId=');
+      return parts[1] || null;
+    }
+    if (relatedId && /^[0-9a-f-]{36}$/.test(relatedId)) {
+      return relatedId;
+    }
+    return null;
+  }, []);
+
   const buildRequest = useCallback((): QueryRequest | null => {
     if (!currentReport) return null;
     const levels = currentReport.config.drillDown?.levels ?? [];
@@ -375,7 +390,11 @@ export default function ReportViewPage() {
           stopPolling();
           return;
         }
-        const task = await res.json();
+        const json = await res.json();
+        if (!json.success || !json.data) {
+          return;
+        }
+        const task: AsyncTask = json.data;
         setAsyncTask(task);
         setCurrentTaskId(taskId);
 
@@ -415,6 +434,7 @@ export default function ReportViewPage() {
   const loadTaskResult = useCallback(async (task: AsyncTask) => {
     setCurrentTaskId(task.id);
     setAsyncTask(task);
+    setShowProgress(true);
     if (task.result) {
       useReportStore.setState({ queryResult: task.result, loading: false, error: null });
       localStorage.setItem(`lastTask_${task.reportId}`, task.id);
@@ -429,10 +449,17 @@ export default function ReportViewPage() {
       try {
         const res = await fetch(`/api/tasks/${lastTaskId}`);
         if (res.ok) {
-          const task = await res.json();
-          if (task && task.status === 'completed' && task.result) {
-            loadTaskResult(task);
-            return;
+          const json = await res.json();
+          if (json.success && json.data) {
+            const task: AsyncTask = json.data;
+            if (task.status === 'completed' && task.result) {
+              loadTaskResult(task);
+              setShowProgress(true);
+              return;
+            } else if (task.status === 'pending' || task.status === 'running') {
+              pollTask(lastTaskId);
+              return;
+            }
           }
         }
       } catch {
@@ -477,6 +504,7 @@ export default function ReportViewPage() {
       } else {
         useReportStore.setState({ queryResult: response.data ?? null, loading: false });
         setCurrentTaskId(null);
+        localStorage.removeItem(`lastTask_${report.id}`);
       }
     } catch (err: any) {
       useReportStore.setState({ error: err.message ?? '查询失败', loading: false });
@@ -485,34 +513,48 @@ export default function ReportViewPage() {
 
   useEffect(() => {
     if (!id) return;
+    let cancelled = false;
     (async () => {
       await fetchReports();
       const report = useReportStore.getState().reports.find((r) => r.id === id);
-      if (report) {
-        useReportStore.setState({ currentReport: report, drillPath: [], drillFilters: [] });
-        setActiveChartType(report.chartType);
-        await fetchPermission(report.id);
-        await fetchTaskHistory(report.id);
+      if (!report || cancelled) return;
 
-        const searchParams = new URLSearchParams(location.search);
-        const relatedId = searchParams.get('relatedId') || '';
-        const taskIdFromUrl = searchParams.get('taskId') || (relatedId.includes('?taskId=') ? relatedId.split('?taskId=')[1] : '');
+      useReportStore.setState({ currentReport: report, drillPath: [], drillFilters: [] });
+      setActiveChartType(report.chartType);
+      await Promise.all([
+        fetchPermission(report.id),
+        fetchTaskHistory(report.id),
+      ]);
 
-        if (taskIdFromUrl) {
-          pollTask(taskIdFromUrl);
-        } else {
-          runInitialQuery(report);
+      const taskIdFromUrl = extractTaskIdFromUrl(location.search);
+      if (taskIdFromUrl) {
+        const taskRes = await fetch(`/api/tasks/${taskIdFromUrl}`);
+        if (taskRes.ok) {
+          const taskJson = await taskRes.json();
+          if (taskJson.success && taskJson.data) {
+            const task: AsyncTask = taskJson.data;
+            if (task.status === 'completed' && task.result) {
+              loadTaskResult(task);
+              setShowProgress(true);
+              return;
+            } else if (task.status === 'pending' || task.status === 'running') {
+              pollTask(taskIdFromUrl);
+              return;
+            }
+          }
         }
       }
+      runInitialQuery(report);
     })();
 
     return () => {
+      cancelled = true;
       if (pollingRef.current) {
         clearInterval(pollingRef.current);
         pollingRef.current = null;
       }
     };
-  }, [id, fetchReports, fetchPermission, pollTask, runInitialQuery, location.search, fetchTaskHistory]);
+  }, [id]);
 
   useEffect(() => {
     if (drillFilters.length > 0 && currentReport) {
@@ -787,9 +829,6 @@ export default function ReportViewPage() {
           currentTaskId={currentTaskId}
           onSelect={(task) => {
             loadTaskResult(task);
-            if (task.status === 'completed') {
-              setShowProgress(true);
-            }
           }}
           onClose={() => setShowHistory(false)}
         />

@@ -139,6 +139,18 @@ export default function DataSourceDetailPage() {
         const json = await res.json();
         if (json.success && json.data) {
           useDataSourceStore.setState({ tables: json.data.tables });
+          if (selectedTable) {
+            const updatedTable = json.data.tables.find((t: TableMeta) => t.tableName === selectedTable.tableName);
+            if (updatedTable) {
+              setSelectedTable(updatedTable);
+              await Promise.all([
+                fetchColumns(id, updatedTable.tableName),
+                fetchPreview(id, updatedTable.tableName, 100),
+              ]);
+            } else {
+              setSelectedTable(null);
+            }
+          }
           setToast(json.data.message);
           setTimeout(() => setToast(null), 3000);
         }
@@ -154,13 +166,6 @@ export default function DataSourceDetailPage() {
       setRescanning(false);
     }
   };
-
-  useEffect(() => {
-    if (!id) return;
-    const ds = dataSources.find((d) => d.id === id);
-    if (ds) selectDataSource(ds);
-    fetchTables(id);
-  }, [id, dataSources, fetchTables, selectDataSource]);
 
   const handleSelectTable = (table: TableMeta) => {
     setSelectedTable(table);
